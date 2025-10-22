@@ -1,0 +1,213 @@
+---
+title: "National Health Care Account"
+author: "Taras Baraniuk"
+date: "20/10/2025"
+server: shiny
+format: html
+---
+
+
+## Import Libraries
+```{r}
+#| context: setup
+
+if (!require("pacman")) install.packages("pacman")
+
+pacman::p_load(
+  readr,
+  dplyr,
+  lubridate,
+  ggplot2,
+  scales,
+  sf,
+  cartography,
+  patchwork,
+  shiny,
+  janitor,
+  leaflet,
+  rmarkdown
+)
+
+df <- read_csv('dataset.csv') |>
+    clean_names()
+
+ua_shape <- read_sf('ua_shp/ua.shp') |>
+    mutate(
+        name = case_when(
+            id == "UA32" ~ "Kyiv",
+            TRUE ~ name
+        )
+    ) |>
+    clean_names()
+
+df |>
+    glimpse()
+
+ua_shape |>
+    glimpse()
+
+combined_data <- df |>
+    left_join(ua_shape, by = c("region" = "name")) |>
+    mutate(
+        region = case_when(
+            region == "Sevastopol" ~ "Sevastopilska",
+            TRUE ~ region
+        )
+    )
+```
+
+
+## Total Students of General Secondary Education
+```{r}
+#| code-fold: true
+#| fig-width: 10
+#| fig-height: 6
+
+combined_data |>
+    dplyr::filter(time_period == 2024 & region != "Ukraine" & frequency == "Annual" & breakdown == "Total" & terrain_type == "Total" & indicator == "Total students of general secondary education") |>
+    ggplot(aes(geometry = geometry)) +
+        geom_sf(aes(fill = observation_value)) +
+        scale_fill_distiller(
+            palette = "YlOrRd", 
+            direction = 1,
+            na.value = "grey80",
+            labels = scales::comma
+        ) +
+        labs(
+            title = "Map of Ukraine by Regions (2024)",
+            fill = "Students",
+        ) +
+        theme_minimal()
+```
+
+
+## Change of Total Students of General Secondary Education in Ukraine over Years
+```{r}
+combined_data |>
+    dplyr::filter(region == "Ukraine" & frequency == "Annual" & breakdown == "Total" & terrain_type == "Total" & indicator == "Total students of general secondary education") |>
+    ggplot(aes(x = as.numeric(time_period), y = observation_value)) +
+        geom_line() +
+        geom_point() +
+        labs(x = "Year", y = "Counts", title = "Total Students of General Secondary Education") +
+        theme_minimal()
+```
+```{r}
+combined_data |>
+    dplyr::filter(
+        region %in% c("Kyiv", "Kyivska", "Lvivska", "Odeska", "Dnipropetrovska") & 
+        frequency == "Annual" & 
+        breakdown == "Total" & 
+        terrain_type == "Total" & 
+        indicator == "Total students of general secondary education") |>
+    ggplot(aes(x = as.numeric(time_period), y = observation_value)) +
+        geom_line() +
+        geom_point() +
+        labs(x = "Year", y = "Counts", title = "Total Students of General Secondary Education") +
+        theme_minimal() +
+        facet_wrap(~ region, nrow = 3)
+```
+
+
+## Indicators by Regions
+```{r}
+#| panel: sidebar
+
+min_year <- min(combined_data$time_period)
+max_year <- max(combined_data$time_period)
+
+sliderInput(
+    inputId = "year_slider",
+    label = "Select Year:",
+    min = min_year,
+    max = max_year,
+    value = max_year,
+    step = 1,
+    sep = "",
+    animate = animationOptions(interval = 1000, loop = TRUE)
+)
+
+indicator_choices <- unique(combined_data$indicator)
+
+selectInput(
+    inputId = "indicator_selector",
+    label = "Select Indicator:",
+    choices = indicator_choices,
+    selected = indicator_choices[1]
+)
+```
+
+```{r}
+#| panel: fill
+leafletOutput("map", height = "80vh")
+```
+
+```{r}
+#| context: server
+
+data_for_year <- reactive({
+    req(input$year_slider, input$indicator_selector)
+
+    combined_data |>
+        dplyr::filter(
+            time_period == input$year_slider &
+            indicator == input$indicator_selector & 
+            frequency == "Annual" & 
+            breakdown == "Total" & 
+            terrain_type == "Total" &
+            region != "Ukraine"
+        ) |>
+        st_as_sf()
+})
+
+output$map <- renderLeaflet({
+    leaflet(data = ua_shape) |>
+        addTiles() |>
+        setView(lng = 31.1656, lat = 48.3794, zoom = 6)
+})
+
+observe({
+    filtered_data <- data_for_year()
+  
+    proxy <- leafletProxy("map", data = filtered_data) |>
+        clearShapes() |>
+        clearControls()
+
+    if (nrow(filtered_data) > 0) {
+        current_domain <- filtered_data$observation_value
+
+        current_pal <- colorNumeric(
+            palette = "YlOrRd",
+            domain = current_domain
+        )
+        
+
+        proxy |>
+            addPolygons(
+                fillColor = ~current_pal(observation_value),
+                fillOpacity = 0.8,
+                weight = 1,
+                color = "white",
+                
+                label = ~paste(region),
+                popup = ~paste(
+                    "<strong>Region:</strong>", region, "<br>",
+                    "<strong>Year:</strong>", time_period, "<br>",
+                    "<strong>Value:</strong>", observation_value
+                ),
+                highlightOptions = highlightOptions(
+                    weight = 3,
+                    color = "#666",
+                    bringToFront = TRUE
+                )
+            ) |>
+            addLegend(
+                pal = current_pal,
+                values = ~observation_value,
+                opacity = 0.7,
+                title = "Value",
+                position = "bottomright"
+            )
+    }
+})
+```
+
